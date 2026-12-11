@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PATCHFALL — Zero-Day Defense</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:#05070d;color:#dbeafe;font-family:Inter,system-ui,Segoe UI,Arial,sans-serif;overflow:hidden}
+#wrap{display:flex;height:100vh}#side{width:300px;flex:0 0 300px;padding:16px;background:linear-gradient(180deg,#0a1020,#070b16);border-right:1px solid #1e3a5f;overflow:auto}
+h1{margin:0;font-size:30px;letter-spacing:3px;color:#7dd3fc}h1 span{color:#f472b6}.sub{color:#94a3b8;font-size:13px;line-height:1.45;margin:6px 0 14px}
+.stat{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}.box{background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:9px}.box b{display:block;font-size:20px}.box small{color:#94a3b8}
+button{cursor:pointer;border:1px solid #334155;background:#111c31;color:#e2e8f0;border-radius:10px;padding:10px;font:inherit}button:hover{border-color:#38bdf8}button:disabled{opacity:.45;cursor:not-allowed}
+.tower{width:100%;text-align:left;margin:7px 0;display:block}.tower.sel{outline:2px solid #38bdf8;background:#12304d}.tower b{color:#fff}.tower small{display:block;color:#a5b4fc;margin-top:3px;line-height:1.35}.cost{float:right;color:#fde68a;font-weight:700}
+.row{display:flex;gap:8px}.row button{flex:1}#start{background:#0369a1;border-color:#38bdf8;font-weight:800}#stage{flex:1;position:relative;min-width:0}canvas{width:100%;height:100%;display:block;background:#05070d}
+#overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(2,6,17,.72);backdrop-filter:blur(3px);z-index:5}
+.card{max-width:680px;width:92%;background:#0b1224;border:1px solid #2563eb;border-radius:18px;padding:28px;box-shadow:0 20px 80px #000}.card h2{margin:0 0 10px;font-size:34px}.card p{line-height:1.6;color:#cbd5e1}.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:16px}.draft{min-height:150px;text-align:left}.draft b{font-size:17px;color:#7dd3fc}.draft small{display:block;margin-top:8px;line-height:1.5;color:#cbd5e1}
+#toast{position:absolute;left:50%;top:18px;transform:translateX(-50%);background:#0f172acc;border:1px solid #38bdf8;padding:9px 16px;border-radius:999px;z-index:4;pointer-events:none;opacity:0;transition:.25s}
+.kbd{color:#fde68a} @media(max-width:900px){#side{width:230px;flex-basis:230px}}
+</style></head><body>
+<div id="wrap"><aside id="side">
+<h1>PATCH<span>FALL</span></h1><div class="sub">Zero-day exploits are marching on the Core. Build a living defense, draft a patch after every wave, survive 20 waves — then go endless.</div>
+<div class="stat"><div class="box"><small>CREDITS</small><b id="credits">0</b></div><div class="box"><small>CORE</small><b id="core">0</b></div><div class="box"><small>WAVE</small><b id="wave">0/20</b></div><div class="box"><small>SCORE</small><b id="score">0</b></div></div>
+<div id="towers"></div>
+<div class="row"><button id="upgrade">Upgrade selected</button><button id="sell">Sell</button></div>
+<p class="sub" id="selinfo">Select a defense, then click a free tile. Keys <span class="kbd">1–5</span> select, <span class="kbd">Space</span> next wave, <span class="kbd">P</span> pause, <span class="kbd">F</span> speed, <span class="kbd">M</span> mute.</p>
+<div class="row"><button id="start">▶ Send wave</button><button id="speed">1×</button><button id="pause">Pause</button></div>
+<p class="sub">Rootkits are stealth: only Scanners reveal them. Honeypots pull enemies off-path and mint credits. Bosses carry shields — burn them down with mixed damage.</p>
+</aside><main id="stage"><canvas id="game"></canvas><div id="toast"></div><div id="overlay"></div></main></div>
+<script>
+'use strict';
+const cv=document.getElementById('game'),ctx=cv.getContext('2d');
+let W=960,H=640,DPR=1;
+function resize(){const r=cv.parentElement.getBoundingClientRect();DPR=Math.min(2,devicePixelRatio||1);W=r.width;H=r.height;cv.width=W*DPR;cv.height=H*DPR;ctx.setTransform(DPR,0,0,DPR,0,0)}addEventListener('resize',resize);resize();
+// Path in normalized coords, S-curve across the board
+const PATH=[[-.04,.18],[.24,.18],[.24,.52],[.55,.52],[.55,.22],[.82,.22],[.82,.72],[1.04,.72]];
+function pathPoint(t){ // t in pixels along path
+ let total=0;const pts=PATH.map(p=>[p[0]*W,p[1]*H]);const segs=[];
+ for(let i=0;i<pts.length-1;i++){const d=Math.hypot(pts[i+1][0]-pts[i][0],pts[i+1][1]-pts[i][1]);segs.push(d);total+=d}
+ let d=Math.min(t,total);
+ for(let i=0;i<segs.length;i++){if(d<=segs[i]){const f=segs[i]?d/segs[i]:0;return{x:pts[i][0]+(pts[i+1][0]-pts[i][0])*f,y:pts[i][1]+(pts[i+1][1]-pts[i][1])*f,total}}d-=segs[i]}
+ const last=pts[pts.length-1];return{x:last[0],y:last[1],total}}
+const pathLen=()=>pathPoint(1e9).total;
+const TOWERS={
+ firewall:{name:'Firewall',icon:'🧱',cost:60,range:130,rate:.55,dmg:9,color:'#fb923c',desc:'Burns over time and slows. Reliable backbone.'},
+ scanner:{name:'Scanner',icon:'📡',range:165,rate:.22,dmg:5,cost:70,color:'#38bdf8',desc:'Fast shots. Reveals stealth Rootkits in range.'},
+ sandbox:{name:'Sandbox',icon:'🧪',range:115,rate:1.25,dmg:26,cost:110,color:'#a78bfa',desc:'Splash damage that deletes swarms.'},
+ honeypot:{name:'Honeypot',icon:'🍯',range:140,rate:1.6,dmg:3,cost:90,color:'#facc15',desc:'Taunts nearby enemies backward, earns credits per hit.'},
+ ids:{name:'IDS Sniper',icon:'🎯',range:260,rate:1.7,dmg:70,cost:140,color:'#f472b6',desc:'Huge range, crits for 3×. Boss melter.'}};
+const ENEMIES={
+ worm:{hp:34,speed:62,reward:7,dmg:1,r:13,color:'#4ade80',label:'Worm'},
+ bot:{hp:20,speed:88,reward:5,dmg:1,r:10,color:'#93c5fd',label:'Bot'},
+ phish:{hp:55,speed:55,reward:10,dmg:1,r:14,color:'#fbbf24',label:'Phish',split:2},
+ trojan:{hp:190,speed:36,reward:18,dmg:2,r:18,color:'#fb7185',label:'Trojan'},
+ rootkit:{hp:95,speed:58,reward:16,dmg:2,r:14,color:'#c084fc',label:'Rootkit',stealth:true},
+ ransomware:{hp:1400,speed:24,reward:260,dmg:10,r:30,color:'#ef4444',label:'RANSOMWARE',boss:true,shield:.30}};
+let S,mouse=null;
+function reset(){S={credits:260,core:20,wave:0,score:0,towers:[],enemies:[],shots:[],parts:[],texts:[],queue:[],spawnT:0,running:false,paused:false,speed:1,sel:'firewall',selected:null,over:false,muted:false,time:0,shake:0,mods:{dmg:1,rate:1,range:1,interest:0,coreRegen:0},best:+(localStorage.getItem('patchfall_best')||0)};updateHUD();showIntro()}
+const $=id=>document.getElementById(id);
+function toast(m){const t=$('toast');t.textContent=m;t.style.opacity=1;clearTimeout(t._h);t._h=setTimeout(()=>t.style.opacity=0,2200)}
+let AC=null;function beep(f,d=.07,type='square',g=.035){if(S.muted)return;try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();const o=AC.createOscillator(),gn=AC.createGain();o.type=type;o.frequency.value=f;gn.gain.setValueAtTime(g,AC.currentTime);gn.gain.exponentialRampToValueAtTime(.0001,AC.currentTime+d);o.connect(gn).connect(AC.destination);o.start();o.stop(AC.currentTime+d)}catch(e){}}
+function towerButtons(){const box=$('towers');box.innerHTML='';Object.entries(TOWERS).forEach(([k,t],i)=>{const b=document.createElement('button');b.className='tower'+(S.sel===k?' sel':'');b.innerHTML=`<span class="cost">${t.cost}¢</span><b>${i+1}. ${t.icon} ${t.name}</b><small>${t.desc}</small>`;b.onclick=()=>{S.sel=k;S.selected=null;towerButtons();selInfo()};box.appendChild(b)})}
+function updateHUD(){$('credits').textContent=Math.floor(S.credits);$('core').textContent=S.core;$('wave').textContent=S.wave+(S.wave>20?' ∞':'/20');$('score').textContent=S.score;$('start').disabled=S.running||S.over;$('start').textContent=S.running?'Wave running…':'▶ Send wave '+(S.wave+1);$('speed').textContent=S.speed+'×';towerButtons()}
+function selInfo(){const t=S.selected;$('selinfo').innerHTML=t?`<b>${TOWERS[t.type].name} Lv${t.level}</b> — damage ${Math.round(t.dmg)} · range ${Math.round(t.range)} · kills ${t.kills}. Upgrade ${upgradeCost(t)}¢, sell ${Math.floor(t.invested*.7)}¢.`:'Select a defense, then click a free tile. Click a placed tower to upgrade or sell it.'}
+function upgradeCost(t){return Math.round(TOWERS[t.type].cost*.8*t.level)}
+function distToPath(x,y){let m=1e9;for(let d=0;d<pathLen();d+=14){const p=pathPoint(d);m=Math.min(m,Math.hypot(x-p.x,y-p.y))}return m}
+cv.addEventListener('mousemove',e=>{const r=cv.getBoundingClientRect();mouse={x:e.clientX-r.left,y:e.clientY-r.top}});
+cv.addEventListener('click',e=>{if(S.over)return;const r=cv.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;
+ const hit=S.towers.find(t=>Math.hypot(t.x-x,t.y-y)<24);
+ if(hit){S.selected=hit;selInfo();return}
+ const def=TOWERS[S.sel];
+ if(distToPath(x,y)<42){toast('Too close to the exploit path');return}
+ if(S.towers.some(t=>Math.hypot(t.x-x,t.y-y)<46)){toast('Tile occupied');return}
+ if(S.credits<def.cost){toast('Not enough credits');beep(160,.12,'sawtooth');return}
+ S.credits-=def.cost;const t={type:S.sel,x,y,level:1,cool:0,kills:0,invested:def.cost,dmg:def.dmg,range:def.range,angle:-Math.PI/2};S.towers.push(t);S.selected=t;burst(x,y,def.color,16);beep(520,.08,'triangle');updateHUD();selInfo()});
+$('upgrade').onclick=()=>{const t=S.selected;if(!t||t.level>=5)return toast(t?'Max level':'Select a placed tower');const c=upgradeCost(t);if(S.credits<c)return toast('Not enough credits');S.credits-=c;t.invested+=c;t.level++;t.dmg*=1.55;t.range*=1.09;burst(t.x,t.y,'#fde68a',24);beep(760,.1,'triangle');updateHUD();selInfo()};
+$('sell').onclick=()=>{const t=S.selected;if(!t)return;S.credits+=Math.floor(t.invested*.7);S.towers=S.towers.filter(x=>x!==t);S.selected=null;updateHUD();selInfo()};
+$('speed').onclick=()=>{S.speed=S.speed===1?2:S.speed===2?3:1;updateHUD()};
+$('pause').onclick=()=>{S.paused=!S.paused;$('pause').textContent=S.paused?'Resume':'Pause'};
+addEventListener('keydown',e=>{const keys=Object.keys(TOWERS);if(e.key>='1'&&e.key<='5'){S.sel=keys[+e.key-1];S.selected=null;updateHUD();selInfo()}else if(e.code==='Space'){e.preventDefault();startWave()}else if(e.key==='p'||e.key==='P')$('pause').click();else if(e.key==='f'||e.key==='F')$('speed').click();else if(e.key==='m'||e.key==='M'){S.muted=!S.muted;toast(S.muted?'Muted':'Sound on')}});
+function waveComp(n){const q=[];const add=(t,c,g=.75)=>{for(let i=0;i<c;i++)q.push({type:t,gap:g})};
+ add('worm',6+n);if(n>=2)add('bot',4+n,.38);if(n>=3)add('phish',2+Math.floor(n/2));if(n>=5)add('trojan',Math.floor(n/2),1.4);
+ if(n>=7)add('rootkit',2+Math.floor(n/3));if(n%5===0)add('ransomware',Math.floor(n/5),2);
+ if(n>20){add('trojan',n-16,1);add('rootkit',n-18,.8)}return q}
+function startWave(){if(S.running||S.over)return;$('overlay').style.display='none';S.wave++;S.queue=waveComp(S.wave);S.spawnT=0;S.running=true;toast('Wave '+S.wave+(S.wave%5===0?' — RANSOMWARE SIGNATURE DETECTED':''));beep(S.wave%5===0?110:330,.18,'sawtooth',.05);updateHUD()}
+$('start').onclick=startWave;
+function spawn(type){const b=ENEMIES[type],scale=Math.pow(1.14,S.wave-1)*(1+Math.max(0,S.wave-20)*.12);
+ S.enemies.push({type,...b,hp:b.hp*scale,maxhp:b.hp*scale,d:0,slow:0,burn:0,revealed:!b.stealth,off:(Math.random()-.5)*22,wob:Math.random()*9})}
+function burst(x,y,color,n=10){for(let i=0;i<n&&S.parts.length<420;i++)S.parts.push({x,y,vx:(Math.random()-.5)*180,vy:(Math.random()-.5)*180,life:.55,color,r:2+Math.random()*3})}
+function floatText(x,y,txt,color='#fde68a'){S.texts.push({x,y,txt,color,life:1})}
+function damage(e,amount,src){if(e.hp<=0)return;let a=amount;if(e.shield)a*=1-e.shield;e.hp-=a;
+ if(e.hp<=0){S.credits+=e.reward;S.score+=e.reward*10+S.wave*5;if(src)src.kills++;burst(e.x,e.y,e.color,e.boss?70:16);floatText(e.x,e.y-18,'+'+e.reward+'¢');beep(e.boss?90:640,.08,'triangle',.04);if(e.boss)S.shake=12;
+  if(e.split)for(let i=0;i<e.split;i++){const b=ENEMIES.bot;S.enemies.push({type:'bot',...b,hp:b.hp*Math.pow(1.14,S.wave-1),maxhp:b.hp*Math.pow(1.14,S.wave-1),d:Math.max(0,e.d-18-i*22),slow:0,burn:0,revealed:true,off:(Math.random()-.5)*26,wob:Math.random()*9})}}}
+const DRAFTS=[
+ {name:'🔥 Hotfix Tuesday',desc:'+18% damage for every defense, forever.',apply:()=>S.mods.dmg*=1.18},
+ {name:'⚡ Overclocked SOC',desc:'+15% fire rate for every defense.',apply:()=>S.mods.rate*=1.15},
+ {name:'📶 Extended Telemetry',desc:'+14% range for every defense.',apply:()=>S.mods.range*=1.14},
+ {name:'💰 Bug Bounty Fund',desc:'Gain 160 credits now and +4% interest each wave.',apply:()=>{S.credits+=160;S.mods.interest+=.04}},
+ {name:'🩹 Core Patch',desc:'Restore 4 Core integrity (max 25).',apply:()=>S.core=Math.min(25,S.core+4)},
+ {name:'🧊 Rate Limiting',desc:'All enemies move 8% slower, permanently.',apply:()=>S.mods.slowAll=(S.mods.slowAll||0)+.08},
+ {name:'🎁 Emergency Grant',desc:'Gain 260 credits immediately.',apply:()=>S.credits+=260},
+ {name:'🛡️ Redundant Core',desc:'+3 max Core and restore 3.',apply:()=>S.core=Math.min(28,S.core+3)}];
+function draft(){const picks=[...DRAFTS].sort(()=>Math.random()-.5).slice(0,3);const ov=$('overlay');ov.style.display='flex';
+ ov.innerHTML=`<div class="card"><h2>Wave ${S.wave} cleared</h2><p>Choose one patch. It stacks for the rest of the run — build a combo, not just towers.</p><div class="cards">${picks.map((p,i)=>`<button class="draft" data-i="${i}"><b>${p.name}</b><small>${p.desc}</small></button>`).join('')}</div></div>`;
+ ov.querySelectorAll('.draft').forEach(b=>b.onclick=()=>{picks[+b.dataset.i].apply();ov.style.display='none';toast(picks[+b.dataset.i].name+' installed');updateHUD()})}
+function endGame(win){S.over=true;S.best=Math.max(S.best,S.score);localStorage.setItem('patchfall_best',S.best);const ov=$('overlay');ov.style.display='flex';
+ ov.innerHTML=`<div class="card"><h2>${win?'🏆 The Core holds.':'💥 Core compromised'}</h2><p>Wave ${S.wave} · Score ${S.score} · Best ${S.best}. ${win?'You survived all 20 waves. Keep going in endless mode, or run it back with a new draft combo.':'The exploits got through — change your tower mix: Scanners for Rootkits, Sandbox for swarms, Honeypots for economy.'}</p><div class="row">${win?'<button id="endless">Continue endless ∞</button>':''}<button id="again">New run</button></div></div>`;
+ $('again').onclick=reset;const en=$('endless');if(en)en.onclick=()=>{S.over=false;ov.style.display='none';updateHUD()};updateHUD()}
+function showIntro(){const ov=$('overlay');ov.style.display='flex';ov.innerHTML=`<div class="card"><h2>PATCHFALL</h2><p>Exploits ride the glowing path to your Core. Place defenses on free tiles, send waves when ready, and draft a permanent patch after every wave. Survive <b>20 waves</b>.</p><p>🧱 Firewall burns & slows · 📡 Scanner reveals stealth · 🧪 Sandbox splashes · 🍯 Honeypot taunts & earns · 🎯 IDS snipes bosses.</p><button id="play" style="font-size:18px;padding:14px 26px">Start defending</button></div>`;$('play').onclick=()=>{ov.style.display='none';toast('Place defenses, then Send wave')}}
+function step(dt){S.time+=dt;
+ if(S.running&&S.queue.length){S.spawnT-=dt;if(S.spawnT<=0){const q=S.queue.shift();spawn(q.type);S.spawnT=q.gap}}
+ // enemies
+ for(const e of S.enemies){const p=pathPoint(e.d);e.x=p.x;e.y=p.y+e.off*.35;
+  if(e.stealth)e.revealed=S.towers.some(t=>t.type==='scanner'&&Math.hypot(t.x-e.x,t.y-e.y)<t.range*S.mods.range);
+  if(e.burn>0){e.burn-=dt;damage(e,7*dt,null)}
+  let sp=e.speed*(e.slow>0?.55:1)*(1-(S.mods.slowAll||0));if(e.slow>0)e.slow-=dt;
+  const honey=S.towers.find(t=>t.type==='honeypot'&&Math.hypot(t.x-e.x,t.y-e.y)<t.range*S.mods.range);
+  if(honey&&!e.boss)sp*=.35;
+  e.d+=sp*dt;
+  if(e.d>=pathLen()-8&&e.hp>0){e.hp=0;e.leaked=true;S.core-=e.dmg;S.shake=Math.max(S.shake,7);floatText(W-70,e.y,'-'+e.dmg+' CORE','#f87171');beep(120,.2,'sawtooth',.06)}}
+ S.enemies=S.enemies.filter(e=>e.hp>0);
+ if(S.core<=0&&!S.over)endGame(false);
+ // decor: server nodes
+ for(let i=0;i<46;i++){const x=(i*173)%Math.max(1,W),y=(i*271)%Math.max(1,H);ctx.fillStyle=i%5?'rgba(56,189,248,.14)':'rgba(244,114,182,.2)';ctx.beginPath();ctx.arc(x,y,i%5?2:3,0,7);ctx.fill()}
+ if(mouse&&!S.selected){const def=TOWERS[S.sel];const ok=distToPath(mouse.x,mouse.y)>=42&&S.credits>=def.cost;ctx.strokeStyle=ok?'rgba(74,222,128,.65)':'rgba(248,113,113,.65)';ctx.fillStyle=ok?'rgba(74,222,128,.07)':'rgba(248,113,113,.07)';ctx.beginPath();ctx.arc(mouse.x,mouse.y,def.range*S.mods.range,0,7);ctx.fill();ctx.stroke();ctx.font='20px system-ui';ctx.textAlign='center';ctx.fillText(def.icon,mouse.x,mouse.y+7)}
+ // towers
+ for(const t of S.towers){const def=TOWERS[t.type];t.cool-=dt;const range=t.range*S.mods.range;
+  const targets=S.enemies.filter(e=>e.revealed&&Math.hypot(e.x-t.x,e.y-t.y)<=range).sort((a,b)=>b.d-a.d);
+  if(targets.length)t.angle=Math.atan2(targets[0].y-t.y,targets[0].x-t.x);
+  if(targets.length&&t.cool<=0){const e=targets[0];t.cool=def.rate/S.mods.rate;let dmg=t.dmg*S.mods.dmg;let crit=false;
+   if(t.type==='ids'&&Math.random()<.25){dmg*=3;crit=true}
+   S.shots.push({x1:t.x,y1:t.y,x2:e.x,y2:e.y,color:def.color,life:crit?.22:.12,width:crit?4:2});
+   if(t.type==='sandbox'){burst(e.x,e.y,def.color,18);S.enemies.filter(o=>o.revealed&&Math.hypot(o.x-e.x,o.y-e.y)<72).forEach(o=>damage(o,dmg,t))}
+   else{damage(e,dmg,t);if(t.type==='firewall'){e.slow=1.1;e.burn=2.2}if(t.type==='honeypot'){S.credits+=2;floatText(t.x,t.y-24,'+2¢','#facc15')}if(crit)floatText(e.x,e.y-26,'CRIT','#f472b6')}
+   beep(t.type==='ids'?220:880,.035,'square',.012)}}
+ S.shots=S.shots.filter(s=>(s.life-=dt)>0);
+ for(const p of S.parts){p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=160*dt;p.life-=dt}S.parts=S.parts.filter(p=>p.life>0);
+ for(const t of S.texts){t.y-=34*dt;t.life-=dt}S.texts=S.texts.filter(t=>t.life>0);
+ if(S.running&&!S.queue.length&&!S.enemies.length&&!S.over){S.running=false;const bonus=30+S.wave*4+Math.floor(S.credits*S.mods.interest);S.credits+=bonus;S.score+=S.wave*100;toast('Wave cleared · +'+bonus+'¢ bonus');updateHUD();
+  if(S.wave===20)endGame(true);else draft()}}
+function draw(){ctx.save();if(S.shake>0){ctx.translate((Math.random()-.5)*S.shake,(Math.random()-.5)*S.shake);S.shake*=.86;if(S.shake<.4)S.shake=0}
+ const g=ctx.createRadialGradient(W*.6,H*.4,80,W*.6,H*.4,Math.max(W,H));g.addColorStop(0,'#0b1730');g.addColorStop(1,'#04060c');ctx.fillStyle=g;ctx.fillRect(-20,-20,W+40,H+40);
+ ctx.strokeStyle='rgba(56,189,248,.07)';ctx.lineWidth=1;for(let x=0;x<W;x+=44){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke()}for(let y=0;y<H;y+=44){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke()}
+ // path
+ ctx.lineJoin='round';ctx.lineCap='round';for(const[lw,col]of[[46,'#1e293b'],[38,'#111c31'],[3,'rgba(244,114,182,.75)']]){ctx.lineWidth=lw;ctx.strokeStyle=col;ctx.beginPath();PATH.forEach((p,i)=>i?ctx.lineTo(p[0]*W,p[1]*H):ctx.moveTo(p[0]*W,p[1]*H));ctx.stroke()}
+ ctx.setLineDash([10,16]);ctx.lineDashOffset=-S.time*60;ctx.lineWidth=3;ctx.strokeStyle='rgba(125,211,252,.8)';ctx.beginPath();PATH.forEach((p,i)=>i?ctx.lineTo(p[0]*W,p[1]*H):ctx.moveTo(p[0]*W,p[1]*H));ctx.stroke();ctx.setLineDash([]);
+ // core
+ const core=pathPoint(pathLen()-30);const pulse=1+Math.sin(S.time*4)*.08;ctx.save();ctx.translate(W-34,H*.72);ctx.scale(pulse,pulse);ctx.fillStyle='#0ea5e9';ctx.shadowColor='#38bdf8';ctx.shadowBlur=28;ctx.beginPath();ctx.arc(0,0,24,0,7);ctx.fill();ctx.fillStyle='#e0f2fe';ctx.font='bold 11px system-ui';ctx.textAlign='center';ctx.fillText('CORE',0,4);ctx.restore();
+ ctx.fillStyle='#f472b6';ctx.font='bold 12px system-ui';ctx.fillText('▼ EXPLOIT ENTRY',70,H*.18-34);
+ // decor: server nodes
+ for(let i=0;i<46;i++){const x=(i*173)%Math.max(1,W),y=(i*271)%Math.max(1,H);ctx.fillStyle=i%5?'rgba(56,189,248,.14)':'rgba(244,114,182,.2)';ctx.beginPath();ctx.arc(x,y,i%5?2:3,0,7);ctx.fill()}
+ if(mouse&&!S.selected){const def=TOWERS[S.sel];const ok=distToPath(mouse.x,mouse.y)>=42&&S.credits>=def.cost;ctx.strokeStyle=ok?'rgba(74,222,128,.65)':'rgba(248,113,113,.65)';ctx.fillStyle=ok?'rgba(74,222,128,.07)':'rgba(248,113,113,.07)';ctx.beginPath();ctx.arc(mouse.x,mouse.y,def.range*S.mods.range,0,7);ctx.fill();ctx.stroke();ctx.font='20px system-ui';ctx.textAlign='center';ctx.fillText(def.icon,mouse.x,mouse.y+7)}
+ // towers
+ for(const t of S.towers){const def=TOWERS[t.type];if(S.selected===t){ctx.fillStyle='rgba(56,189,248,.08)';ctx.beginPath();ctx.arc(t.x,t.y,t.range*S.mods.range,0,7);ctx.fill();ctx.strokeStyle='rgba(56,189,248,.5)';ctx.stroke()}
+  ctx.save();ctx.translate(t.x,t.y);ctx.fillStyle='#0f172a';ctx.strokeStyle=def.color;ctx.lineWidth=2;ctx.shadowColor=def.color;ctx.shadowBlur=12;ctx.beginPath();ctx.arc(0,0,21,0,7);ctx.fill();ctx.stroke();ctx.shadowBlur=0;
+  ctx.rotate(t.angle);ctx.fillStyle=def.color;ctx.fillRect(10,-3,17,6);ctx.rotate(-t.angle);ctx.font='19px system-ui';ctx.textAlign='center';ctx.fillText(def.icon,0,7);
+  ctx.fillStyle='#fde68a';for(let i=0;i<t.level;i++)ctx.fillRect(-14+i*7,24,5,3);ctx.restore()}
+ // enemies
+ for(const e of S.enemies){ctx.save();ctx.translate(e.x,e.y+Math.sin(S.time*6+e.wob)*2);ctx.globalAlpha=e.revealed?1:.28;ctx.fillStyle=e.color;ctx.shadowColor=e.color;ctx.shadowBlur=e.boss?30:13;
+  ctx.beginPath();for(let i=0;i<8;i++){const a=i/8*Math.PI*2+S.time*(e.boss?.7:2);const rr=e.r*(i%2?.78:1.08);i?ctx.lineTo(Math.cos(a)*rr,Math.sin(a)*rr):ctx.moveTo(Math.cos(a)*rr,Math.sin(a)*rr)}ctx.closePath();ctx.fill();ctx.shadowBlur=0;
+  ctx.fillStyle='#020617';ctx.beginPath();ctx.arc(-e.r*.3,-2,3,0,7);ctx.arc(e.r*.3,-2,3,0,7);ctx.fill();ctx.restore();
+  ctx.fillStyle='#1e293b';ctx.fillRect(e.x-e.r,e.y-e.r-11,e.r*2,5);ctx.fillStyle=e.hp/e.maxhp>.35?'#4ade80':'#ef4444';ctx.fillRect(e.x-e.r,e.y-e.r-11,e.r*2*Math.max(0,e.hp/e.maxhp),5);
+  if(e.boss){ctx.fillStyle='#fecaca';ctx.font='bold 12px system-ui';ctx.textAlign='center';ctx.fillText('RANSOMWARE',e.x,e.y-e.r-18)}}
+ for(const s of S.shots){ctx.strokeStyle=s.color;ctx.globalAlpha=Math.min(1,s.life*7);ctx.lineWidth=s.width;ctx.beginPath();ctx.moveTo(s.x1,s.y1);ctx.lineTo(s.x2,s.y2);ctx.stroke();ctx.globalAlpha=1}
+ for(const p of S.parts){ctx.globalAlpha=Math.max(0,p.life*1.8);ctx.fillStyle=p.color;ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,7);ctx.fill()}ctx.globalAlpha=1;
+ ctx.font='bold 14px system-ui';ctx.textAlign='center';for(const t of S.texts){ctx.globalAlpha=Math.max(0,t.life);ctx.fillStyle=t.color;ctx.fillText(t.txt,t.x,t.y)}ctx.globalAlpha=1;
+ ctx.restore()}
+let last=performance.now();
+function loop(now){let dt=Math.min(.05,(now-last)/1000);last=now;if(!S.paused&&$('overlay').style.display==='none')for(let i=0;i<S.speed;i++)step(dt);draw();requestAnimationFrame(loop)}
+reset();requestAnimationFrame(loop);
+</script></body></html>
